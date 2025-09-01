@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Memory Match: Decimals & Fractions</title>
+  <style>
+    body {
+      font-family: sans-serif;
+      margin: 0; padding: 0;
+      display: flex; flex-direction: column;
+      align-items: center;
+      background: #f0f4f8;
+    }
+    h1 {
+      margin: 20px 0;
+      color: #333;
+    }
+    #controls {
+      display: flex; flex-wrap: wrap;
+      gap: 12px; align-items: center;
+      margin-bottom: 10px;
+    }
+    #controls select,
+    #controls button,
+    #controls label {
+      font-size: 16px;
+    }
+    #status {
+      margin-left: 20px;
+      font-weight: bold;
+    }
+    #board {
+      display: grid;
+      gap: 8px;
+      margin-bottom: 20px;
+    }
+    .card {
+      width: 80px; height: 100px;
+      perspective: 600px;
+    }
+    .card-inner {
+      position: relative;
+      width: 100%; height: 100%;
+      transform-style: preserve-3d;
+      transition: transform 0.4s;
+      cursor: pointer;
+    }
+    .card.flipped .card-inner {
+      transform: rotateY(180deg);
+    }
+    .front, .back {
+      position: absolute;
+      width: 100%; height: 100%;
+      backface-visibility: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 6px;
+      font-size: 18px;
+      box-shadow: 0 2px 4px rgba(0,0,0,0.2);
+    }
+    .front {
+      background: #ffffff;
+      transform: rotateY(180deg);
+    }
+    .back {
+      background: #4a90e2;
+      color: white;
+    }
+    #numberLine {
+      display: none;
+      width: calc(80px * var(--cols));
+      margin-bottom: 30px;
+    }
+    #numberLine .ticks {
+      display: flex; justify-content: space-between;
+    }
+    #numberLine .tick {
+      text-align: center;
+      font-size: 12px;
+    }
+    #numberLine .line {
+      height: 10px;
+      border-left: 2px solid #333;
+      margin: 0 auto;
+    }
+  </style>
+</head>
+<body>
+  <h1>Memory Match: Decimals & Fractions</h1>
+  <div id="controls">
+    <select id="levelSelect">
+      <option value="easy">Easy (tenths)</option>
+      <option value="medium">Medium (quarters + tenths)</option>
+      <option value="hard">Hard (hundredths)</option>
+    </select>
+    <button id="hintBtn">Reveal Pair</button>
+    <label><input type="checkbox" id="audioToggle"> Audio</label>
+    <label><input type="checkbox" id="numberlineToggle"> Show Number Line</label>
+    <div id="status">Score: 0&nbsp;|&nbsp;Time: 0s</div>
+  </div>
+
+  <div id="board"></div>
+
+  <div id="numberLine">
+    <div class="ticks"></div>
+  </div>
+
+  <script>
+    // --- Deck definitions ---
+    const decks = {
+      easy: [
+        ["0.1","1/10"],["0.2","2/10"],["0.3","3/10"],["0.4","4/10"],
+        ["0.5","5/10"],["0.6","6/10"],["0.7","7/10"],["0.8","8/10"]
+      ],
+      medium: [
+        ["0.1","1/10"],["0.2","2/10"],["0.3","3/10"],["0.4","4/10"],
+        ["0.5","1/2"], ["0.6","6/10"],["0.7","7/10"],["0.8","4/5"],
+        ["0.25","1/4"],["0.75","3/4"]
+      ],
+      hard: Array.from({length:12},(_,i)=> {
+        const n = i+1;
+        return [`0.${n.toString().padStart(2,'0')}`, `${n}/100`];
+      })
+    };
+
+    // --- State ---
+    let level = 'easy';
+    let cards = [];
+    let firstCard = null, secondCard = null;
+    let lockBoard = false;
+    let score = 0;
+    let matchesFound = 0;
+    let timerInterval = null;
+    let startTime = null;
+
+    // --- Element refs ---
+    const boardEl          = document.getElementById('board');
+    const levelSelect      = document.getElementById('levelSelect');
+    const statusEl         = document.getElementById('status');
+    const hintBtn          = document.getElementById('hintBtn');
+    const audioToggle      = document.getElementById('audioToggle');
+    const numberlineToggle = document.getElementById('numberlineToggle');
+    const numberLineEl     = document.getElementById('numberLine');
+    const ticksEl          = numberLineEl.querySelector('.ticks');
+
+    // --- Initialize ---
+    levelSelect.addEventListener('change', e=>{
+      level = e.target.value;
+      resetGame();
+    });
+    hintBtn.addEventListener('click', revealPair);
+    audioToggle.addEventListener('change', ()=>{/*nothing*/});
+    numberlineToggle.addEventListener('change', e=>{
+      numberLineEl.style.display = e.target.checked ? 'block':'none';
+    });
+
+    function resetGame(){
+      clearInterval(timerInterval);
+      score = 0;
+      matchesFound = 0;
+      firstCard = secondCard = null;
+      lockBoard = false;
+      startTime = Date.now();
+      statusEl.textContent = `Score: 0 | Time: 0s`;
+      buildNumberLine();
+      setupBoard();
+      timerInterval = setInterval(updateTimer, 1000);
+    }
+
+    function setupBoard(){
+      // build card data
+      const pairList = decks[level].slice();
+      cards = [];
+      pairList.forEach((pair, idx)=>{
+        const id = idx;
+        cards.push({ id, text: pair[0],    match: pair[1] });
+        cards.push({ id, text: pair[1],    match: pair[0] });
+      });
+      shuffle(cards);
+
+      // grid dimensions
+      const total = cards.length;
+      let cols = Math.sqrt(total);
+      if (!Number.isInteger(cols)) cols = total/4;
+      boardEl.style.setProperty('--cols', cols);
+      boardEl.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
+
+      // render cards
+      boardEl.innerHTML = '';
+      cards.forEach((c, idx)=>{
+        const card = document.createElement('div');
+        card.className = 'card';
+        card.dataset.idx = idx;
+        card.innerHTML = `
+          <div class="card-inner">
+            <div class="back"></div>
+            <div class="front">${c.text}</div>
+          </div>`;
+        card.addEventListener('click', onCardClick);
+        boardEl.appendChild(card);
+      });
+    }
+
+    function onCardClick(e){
+      if (lockBoard) return;
+      const cardEl = e.currentTarget;
+      const idx = cardEl.dataset.idx;
+      if (cardEl.classList.contains('flipped')) return;
+
+     flipCard(cardEl);
+if (!firstCard) {
+  firstCard = cardEl;
+} else {
+  secondCard = cardEl;
+  lockBoard = true;
+  setTimeout(checkForMatch, 0);
+}
+
+    }
+
+    function flipCard(cardEl){
+      cardEl.classList.add('flipped');
+    }
+    function unflip(cardEl){
+      cardEl.classList.remove('flipped');
+    }
+
+   // --- Replace your current checkForMatch + cleanup with this ---
+
+function checkForMatch() {
+  const cardA = cards[firstCard.dataset.idx];
+  const cardB = cards[secondCard.dataset.idx];
+
+  if (cardA.match === cardB.text) {
+    // It’s a match: keep them flipped, disable further clicks
+    firstCard.removeEventListener('click', onCardClick);
+    secondCard.removeEventListener('click', onCardClick);
+
+    score += 10;
+    matchesFound++;
+    if (matchesFound === decks[level].length) {
+      clearInterval(timerInterval);
+      statusEl.textContent += ' 🎉 You’ve matched them all!';
+    }
+
+    resetTurn();
+  } else {
+    // Not a match: flip them back after a short delay
+    score = Math.max(0, score - 2);
+
+    setTimeout(() => {
+      unflip(firstCard);
+      unflip(secondCard);
+      resetTurn();
+    }, 1000);
+  }
+
+  updateStatus();
+}
+
+function resetTurn() {
+  // unlock board & clear selection
+  [firstCard, secondCard] = [null, null];
+  lockBoard = false;
+}
+
+
+    function updateStatus(){
+      const secs = Math.floor((Date.now() - startTime)/1000);
+      statusEl.textContent = `Score: ${score} | Time: ${secs}s`;
+    }
+    function updateTimer(){
+      updateStatus();
+    }
+
+    function shuffle(array){
+      for (let i = array.length - 1; i > 0; i--){
+        const j = Math.floor(Math.random() * (i + 1));
+        [array[i], array[j]] = [array[j], array[i]];
+      }
+    }
+
+    // --- Hint: reveal one unmatched pair ---
+    function revealPair(){
+      if (lockBoard) return;
+      const unmatched = boardEl.querySelectorAll('.card:not(.flipped)');
+      if (unmatched.length < 2) return;
+      // pick random card
+      const c1 = unmatched[Math.floor(Math.random()*unmatched.length)];
+      const idx1 = c1.dataset.idx;
+      const matchText = cards[idx1].match;
+      // find its match
+      let c2 = null;
+      unmatched.forEach(el=>{
+        if (el !== c1 && el.textContent.includes(matchText)) c2 = el;
+      });
+      if (!c2) return;
+      flipCard(c1);
+      flipCard(c2);
+      lockBoard = true;
+      setTimeout(()=>{
+        unflip(c1);
+        unflip(c2);
+        lockBoard = false;
+      }, 3000);
+    }
+
+    // --- Audio support ---
+    function speak(txt){
+      if (!audioToggle.checked) return;
+      const utter = new SpeechSynthesisUtterance(txt.replace('/', ' over '));
+      window.speechSynthesis.speak(utter);
+    }
+
+    // --- Number line support ---
+    function buildNumberLine(){
+      ticksEl.innerHTML = '';
+      const steps = level==='hard' ? 100 : 10;
+      const step = 1/ (level==='hard'?10:10);
+      const labels = level==='hard'
+        ? Array.from({length:11}, (_,i)=>`${(i*10)}/100`)
+        : Array.from({length:11}, (_,i)=>`${(i*step).toFixed(1)}`);
+      labels.forEach(lbl=>{
+        const tick = document.createElement('div');
+        tick.className = 'tick';
+        tick.innerHTML = `<div class="line"></div><div class="label">${lbl}</div>`;
+        ticksEl.appendChild(tick);
+      });
+    }
+
+    // start first game
+    resetGame();
+  </script>
+</body>
+</html>
